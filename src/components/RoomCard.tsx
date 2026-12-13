@@ -23,6 +23,7 @@ import { useAppTheme } from '../presentation/theme/useAppTheme';
 const StatusBadge: React.FC<{ status: Room['status'] }> = ({ status }) => {
   const isAvailable = status === 'available';
   const isBooked = status === 'booked';
+  const isMaintenance = status === 'maintenance';
 
   return (
     <View
@@ -30,78 +31,146 @@ const StatusBadge: React.FC<{ status: Room['status'] }> = ({ status }) => {
         styles.badge,
         isAvailable
           ? styles.badgeAvailable
-          : isBooked
-            ? styles.badgeBooked
-            : styles.badgeOccupied,
+          : isMaintenance
+            ? styles.badgeMaintenance
+            : isBooked
+              ? styles.badgeBooked
+              : styles.badgeOccupied,
       ]}
     >
       <Ionicons
-        name={isAvailable ? 'checkmark-circle' : isBooked ? 'calendar' : 'ellipse'}
+        name={
+          isAvailable
+            ? 'checkmark-circle'
+            : isMaintenance
+              ? 'construct'
+              : isBooked
+                ? 'calendar'
+                : 'ellipse'
+        }
         size={12}
-        color={isAvailable ? '#16A34A' : isBooked ? '#2563EB' : '#DC2626'}
+        color={
+          isAvailable
+            ? '#16A34A'
+            : isMaintenance
+              ? '#B45309'
+              : isBooked
+                ? '#2563EB'
+                : '#DC2626'
+        }
       />
       <Text
         style={[
           styles.badgeText,
           isAvailable
             ? styles.badgeTextAvailable
-            : isBooked
-              ? styles.badgeTextBooked
-              : styles.badgeTextOccupied,
+            : isMaintenance
+              ? styles.badgeTextMaintenance
+              : isBooked
+                ? styles.badgeTextBooked
+                : styles.badgeTextOccupied,
         ]}
       >
-        {isAvailable ? 'Available' : isBooked ? 'My booking' : 'Occupied'}
+        {isAvailable
+          ? 'Available'
+          : isMaintenance
+            ? 'Maintenance'
+            : isBooked
+              ? 'My booking'
+              : 'Occupied'}
       </Text>
     </View>
   );
 };
 
-const RoomCard: React.FC<RoomCardProps> = React.memo(({ room, onPress }) => {
+const RoomCard: React.FC<RoomCardProps> = React.memo(({
+  room,
+  onPress,
+  isLiked = false,
+  onToggleLike,
+  isMostLiked = false,
+}) => {
   const { colors } = useAppTheme();
   return (
-    <TouchableOpacity
-      style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}
-      activeOpacity={0.8}
-      onPress={() => onPress?.(room)}
+    <View
+      style={[
+        styles.card,
+        { backgroundColor: colors.surface, borderColor: colors.border },
+      ]}
     >
-      {/* 1. Ảnh đại diện phòng */}
-      <Image
-        source={{
-          uri:
-            room.imageUrl ??
-            'https://via.placeholder.com/300x180?text=Room',
-        }}
-        style={styles.image}
-        resizeMode="cover"
-      />
-
-      {/* Phần nội dung text */}
-      <View style={styles.content}>
-        {/* 2. Tên phòng */}
-        <Text style={[styles.name, { color: colors.text }]} numberOfLines={1}>
-          {room.name}
-        </Text>
-
-        {/* 3. Địa điểm / Tòa nhà */}
-        <View style={styles.infoRow}>
-          <Ionicons name="location-outline" size={12} color="#7B8494" />
-          <Text style={[styles.infoText, { color: colors.mutedText }]} numberOfLines={1}>
-            {room.building}
+      <TouchableOpacity
+        style={styles.cardPressable}
+        activeOpacity={0.8}
+        onPress={() => onPress?.(room)}
+      >
+        <Image
+          source={{
+            uri:
+              room.imageUrl ??
+              'https://via.placeholder.com/300x180?text=Room',
+          }}
+          style={styles.image}
+          resizeMode="cover"
+        />
+        {isMostLiked && (
+          <View style={styles.popularBadge}>
+            <Ionicons name="sparkles" size={10} color="#92400E" />
+            <Text style={styles.popularBadgeText}>Yêu thích nhất</Text>
+          </View>
+        )}
+        <View style={styles.content}>
+          <Text style={[styles.name, { color: colors.text }]} numberOfLines={1}>
+            {room.name}
           </Text>
+          <View style={styles.infoRow}>
+            <Ionicons name="location-outline" size={12} color="#7B8494" />
+            <Text
+              style={[styles.infoText, { color: colors.mutedText }]}
+              numberOfLines={1}
+            >
+              {room.building}
+            </Text>
+          </View>
+          <View style={styles.infoRow}>
+            <Ionicons name="people-outline" size={12} color="#7B8494" />
+            <Text
+              style={[styles.infoText, { color: colors.mutedText }]}
+              numberOfLines={1}
+            >
+              {room.capacity} seats
+            </Text>
+          </View>
+          <StatusBadge status={room.status} />
         </View>
-
-        {/* 4. Sức chứa */}
-        <View style={styles.infoRow}>
-          <Ionicons name="people-outline" size={12} color="#7B8494" />
-          <Text style={[styles.infoText, { color: colors.mutedText }]} numberOfLines={1}>
-            {room.capacity} seats
+      </TouchableOpacity>
+      {onToggleLike && (
+        <TouchableOpacity
+          style={[
+            styles.likeButton,
+            { backgroundColor: colors.surface },
+          ]}
+          onPress={() => onToggleLike(room)}
+          accessibilityRole="button"
+          accessibilityLabel={isLiked ? 'Bỏ thích phòng' : 'Thích phòng'}
+          hitSlop={6}
+          accessibilityState={{ selected: isLiked }}
+        >
+          <Ionicons
+            name={isLiked ? 'heart' : 'heart-outline'}
+            size={16}
+            color={isLiked ? '#EF4444' : colors.secondaryText}
+          />
+          <Text
+            style={[
+              styles.likeCount,
+              { color: isLiked ? '#EF4444' : colors.secondaryText },
+            ]}
+          >
+            {room.likeCount ?? 0}
           </Text>
-        </View>
-
-        {/* 5. Badge trạng thái */}
-        <StatusBadge status={room.status} />
-      </View>
-    </TouchableOpacity>
+        </TouchableOpacity>
+      )}
+    </View>
   );
 });
 
@@ -120,6 +189,10 @@ const styles = StyleSheet.create({
     borderColor: '#EEF0F3',
     overflow: 'hidden',
     marginHorizontal: 5,
+    position: 'relative',
+  },
+  cardPressable: {
+    flex: 1,
   },
   image: {
     width: '100%',
@@ -166,6 +239,7 @@ const styles = StyleSheet.create({
   badgeBooked: {
     backgroundColor: '#DBEAFE',
   },
+  badgeMaintenance: { backgroundColor: '#FEF3C7' },
   badgeText: {
     fontSize: 9,
     fontWeight: '600',
@@ -180,6 +254,35 @@ const styles = StyleSheet.create({
   badgeTextBooked: {
     color: '#2563EB',
   },
+  badgeTextMaintenance: { color: '#B45309' },
+  likeButton: {
+    position: 'absolute',
+    top: 8,
+    right: 8,
+    minWidth: 42,
+    height: 32,
+    paddingHorizontal: 7,
+    borderRadius: 16,
+    flexDirection: 'row',
+    gap: 4,
+    alignItems: 'center',
+    justifyContent: 'center',
+    opacity: 0.96,
+  },
+  likeCount: { fontSize: 10, fontWeight: '700' },
+  popularBadge: {
+    position: 'absolute',
+    top: 8,
+    left: 8,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 7,
+    paddingVertical: 5,
+    borderRadius: 12,
+    backgroundColor: '#FEF3C7',
+  },
+  popularBadgeText: { color: '#92400E', fontSize: 9, fontWeight: '700' },
 });
 
 export default RoomCard;

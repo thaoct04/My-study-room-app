@@ -6,6 +6,7 @@ export const showBookingSuccess = (
   date: string,
   slot: string,
   remindersScheduled = true,
+  pendingSync = false,
 ): void => {
   Toast.show({
     type: 'success',
@@ -14,6 +15,10 @@ export const showBookingSuccess = (
       remindersScheduled
         ? ''
         : '\nBật quyền thông báo để nhận nhắc lịch trên thiết bị.'
+    }${
+      pendingSync
+        ? '\nĐã lưu trên thiết bị, đang chờ đồng bộ.'
+        : ''
     }`,
     position: 'top',
     visibilityTime: 3000, // Tự biến mất sau 3 giây

@@ -3,12 +3,13 @@
 // trước khi kết nối với API backend thật.
 
 import { Room } from '../types/room';
+import { createFloorPlanForRoom } from './floorPlan2D';
 
 /**
  * Danh sách 8 phòng học mẫu.
  * Bao gồm cả trạng thái 'available' và 'occupied' để minh họa UI badge.
  */
-export const MOCK_ROOMS: Room[] = [
+const mockRooms: Room[] = [
   {
     id: '1',
     name: 'Lab A3-101',
@@ -74,3 +75,8 @@ export const MOCK_ROOMS: Room[] = [
     imageUrl: 'https://images.unsplash.com/photo-1556761175-b413da4baf72?w=400',
   },
 ];
+
+export const MOCK_ROOMS: Room[] = mockRooms.map((room) => ({
+  ...room,
+  floorPlan2D: createFloorPlanForRoom(room),
+}));

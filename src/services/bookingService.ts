@@ -164,6 +164,13 @@ const toBooking = (
               now > startTimeMs + CHECK_IN_GRACE_MS
             ? 'NO_SHOW'
             : 'CONFIRMED';
+  if (
+    data.selectedSeats !== undefined &&
+    (!Array.isArray(data.selectedSeats) ||
+      data.selectedSeats.some((seatId) => typeof seatId !== 'string'))
+  ) {
+    throw new Error(`Booking document "${id}" has invalid selected seats.`);
+  }
   return {
     id,
     roomId: data.roomId,
@@ -175,6 +182,9 @@ const toBooking = (
     startTime,
     endTime,
     status,
+    ...(Array.isArray(data.selectedSeats) && data.selectedSeats.length > 0
+      ? { selectedSeats: data.selectedSeats }
+      : {}),
   };
 };
 
@@ -191,6 +201,24 @@ export const getBookings = async (userId: string): Promise<Booking[]> => {
   const snapshot = await getDocs(bookingsQuery);
   return toBookings(snapshot.docs);
 };
+
+export const subscribeToAllBookings = (
+  onBookings: (bookings: Booking[]) => void,
+  onError: (error: Error) => void,
+): (() => void) =>
+  onSnapshot(
+    collection(db, BOOKINGS_COLLECTION),
+    (snapshot) => {
+      try {
+        onBookings(toBookings(snapshot.docs));
+      } catch (error: unknown) {
+        onError(
+          error instanceof Error ? error : new Error('Invalid booking data.'),
+        );
+      }
+    },
+    onError,
+  );
 
 export const subscribeToBookings = (
   userId: string,
@@ -235,7 +263,16 @@ export const getRoomSlotBookingCounts = async (
     if (typeof data.roomId !== 'string') {
       throw new Error(`Booking document "${bookingDoc.id}" has no roomId.`);
     }
-    counts[data.roomId] = (counts[data.roomId] ?? 0) + 1;
+    const seats = data.selectedSeats;
+    if (
+      seats !== undefined &&
+      (!Array.isArray(seats) || seats.some((seatId) => typeof seatId !== 'string'))
+    ) {
+      throw new Error(`Booking document "${bookingDoc.id}" has invalid selected seats.`);
+    }
+    counts[data.roomId] =
+      (counts[data.roomId] ?? 0) +
+      Math.max(1, Array.isArray(seats) ? seats.length : 0);
   });
   return counts;
 };
@@ -245,7 +282,14 @@ export const addBooking = async (
   date: string,
   slot: string,
   userId: string,
+  selectedSeats: string[] = [],
 ): Promise<Booking> => {
+  if (
+    selectedSeats.some((seatId) => !seatId.trim()) ||
+    new Set(selectedSeats).size !== selectedSeats.length
+  ) {
+    throw new Error('Selected seats must be a list of unique seat ids.');
+  }
   const { startTime, endTime } = getBookingTimeRange(date, slot);
   if (Date.parse(endTime) <= Date.now()) {
     throw new BookingConflictError('Khung giờ đặt phòng đã kết thúc.');
@@ -264,7 +308,11 @@ export const addBooking = async (
     if (!roomSnapshot.exists()) {
       throw new Error('This room no longer exists.');
     }
-    const roomCapacity = roomSnapshot.data().capacity;
+    const roomData = roomSnapshot.data();
+    if (roomData.status === 'maintenance') {
+      throw new BookingConflictError('Phòng đang bảo trì và chưa thể đặt.');
+    }
+    const roomCapacity = roomData.capacity;
     if (
       typeof roomCapacity !== 'number' ||
       !Number.isFinite(roomCapacity) ||
@@ -289,9 +337,32 @@ export const addBooking = async (
         'Bạn đã đặt phòng này trong khung giờ đã chọn.',
       );
     }
-    if (active.length >= roomCapacity) {
+    const conflictingSeat = selectedSeats.find((seatId) =>
+      active.some((bookingDoc) => {
+        const seats = bookingDoc.data().selectedSeats;
+        if (
+          seats !== undefined &&
+          (!Array.isArray(seats) || seats.some((id) => typeof id !== 'string'))
+        ) {
+          throw new Error(
+            `Booking document "${bookingDoc.id}" has invalid selected seats.`,
+          );
+        }
+        return Array.isArray(seats) && seats.includes(seatId);
+      }),
+    );
+    if (conflictingSeat) {
       throw new BookingConflictError(
-        `Phòng đã đủ sức chứa (${active.length}/${roomCapacity}).`,
+        `Ghế ${conflictingSeat} đã được đặt trong khung giờ này.`,
+      );
+    }
+    const occupiedSeats = active.reduce((total, bookingDoc) => {
+      const seats = bookingDoc.data().selectedSeats;
+      return total + Math.max(1, Array.isArray(seats) ? seats.length : 0);
+    }, 0);
+    if (occupiedSeats >= roomCapacity) {
+      throw new BookingConflictError(
+        `Phòng đã đủ sức chứa (${occupiedSeats}/${roomCapacity}).`,
       );
     }
 
@@ -307,6 +378,7 @@ export const addBooking = async (
       startTime,
       endTime,
       status: 'CONFIRMED',
+      selectedSeats,
     };
     transaction.set(bookingRef, {
       roomId: room.id,
@@ -320,6 +392,7 @@ export const addBooking = async (
       startAt: Timestamp.fromMillis(Date.parse(startTime)),
       endAt: Timestamp.fromMillis(Date.parse(endTime)),
       status: 'CONFIRMED',
+      ...(selectedSeats.length > 0 ? { selectedSeats } : {}),
       createdAt: serverTimestamp(),
       checkInStartsAt: Timestamp.fromMillis(
         Date.parse(startTime) - CHECK_IN_GRACE_MS,

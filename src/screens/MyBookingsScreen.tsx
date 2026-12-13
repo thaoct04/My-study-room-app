@@ -4,6 +4,7 @@ import {
   Alert,
   Modal,
   Pressable,
+  ScrollView,
   StyleSheet,
   Text,
   TextInput,
@@ -18,6 +19,7 @@ import { FlashList } from '@shopify/flash-list';
 import { Booking, useAppState } from '../context/AppStateContext';
 import { Room } from '../types/room';
 import BookingListItem from '../components/BookingListItem';
+import RoomFloorPlan2D from '../components/RoomFloorPlan2D';
 import { useAppTheme } from '../presentation/theme/useAppTheme';
 
 const formatDate = (date: string) =>
@@ -55,6 +57,15 @@ const MyBookingsScreen: React.FC = () => {
     `${a.date} ${a.slot}`.localeCompare(`${b.date} ${b.slot}`),
   );
   const selectedBooking = bookings.find((item) => item.id === selectedBookingId);
+  const selectedBookingRoom = selectedBooking
+    ? rooms.find((room) => room.id === selectedBooking.roomId) ?? {
+        id: selectedBooking.roomId,
+        name: selectedBooking.roomName,
+        building: selectedBooking.building,
+        capacity: 100,
+        status: 'available' as const,
+      }
+    : undefined;
   const handleSelectBooking = useCallback(
     (bookingId: string) => setSelectedBookingId(bookingId),
     [],
@@ -163,7 +174,7 @@ const MyBookingsScreen: React.FC = () => {
       )}
       <FlashList
         data={sortedBookings}
-        estimatedItemSize={110}
+        // estimatedItemSize={110}
         keyExtractor={(item) => item.id}
         contentContainerStyle={{
           paddingHorizontal: 16,
@@ -206,59 +217,88 @@ const MyBookingsScreen: React.FC = () => {
           {selectedBooking && (
             <View style={[styles.detailSheet, { backgroundColor: colors.surface }]}>
               <View style={styles.sheetHandle} />
-              <Text style={[styles.detailTitle, { color: colors.text }]}>
-                {rooms.find((room) => room.id === selectedBooking.roomId)?.name ??
-                  selectedBooking.roomName}
-              </Text>
-              <Text style={styles.detailSubtitle}>{statusLabel(selectedBooking.status)}</Text>
-              <Text style={[styles.detailMeta, { color: colors.mutedText }]}>
-                {formatDate(selectedBooking.date)} · {formatBookingTime(selectedBooking)}
-              </Text>
-              {selectedBooking.status === 'CONFIRMED' && (
-                <View style={styles.qrPanel}>
-                  <QRCode
-                    value={selectedBooking.id}
-                    size={210}
-                    backgroundColor="#FFFFFF"
-                    color="#111827"
-                  />
-                  <Text style={[styles.qrHint, { color: colors.mutedText }]}>
-                    Đưa mã QR này cho máy quét để check-in. Mã chỉ sử dụng được một lần.
-                  </Text>
-                </View>
-              )}
-              {selectedBooking.status === 'IN_USE' && (
-                <View style={styles.extensionPanel}>
-                  <Text style={[styles.extensionTitle, { color: colors.text }]}>Gia hạn thời gian</Text>
-                  <Text style={[styles.extensionHint, { color: colors.mutedText }]}>
-                    Yêu cầu gia hạn chỉ được duyệt khi khung giờ tiếp theo còn trống.
-                  </Text>
-                  <View style={styles.extensionRow}>
-                    <TextInput
-                      style={styles.extensionInput}
-                      value={extensionMinutes}
-                      onChangeText={setExtensionMinutes}
-                      keyboardType="number-pad"
-                      accessibilityLabel="Extension duration in minutes"
-                    />
-                    <Text style={styles.minuteLabel}>phút</Text>
-                  </View>
-                  <TouchableOpacity
-                    style={[styles.extendButton, extending && styles.disabledButton]}
-                    disabled={extending}
-                    onPress={() => void handleExtend()}
-                  >
-                    <Text style={styles.extendButtonText}>
-                      {extending ? 'Đang kiểm tra...' : 'Yêu cầu gia hạn'}
-                    </Text>
-                  </TouchableOpacity>
-                </View>
-              )}
-              {selectedBooking.status === 'NO_SHOW' && (
-                <Text style={styles.noShowMessage}>
-                  Đã bị hủy do quá giờ check-in. Khung giờ đã được giải phóng.
+              <ScrollView
+                style={styles.detailScroll}
+                contentContainerStyle={styles.detailScrollContent}
+                showsVerticalScrollIndicator
+              >
+                <Text style={[styles.detailTitle, { color: colors.text }]}>
+                  {rooms.find((room) => room.id === selectedBooking.roomId)?.name ??
+                    selectedBooking.roomName}
                 </Text>
-              )}
+                <Text style={styles.detailSubtitle}>{statusLabel(selectedBooking.status)}</Text>
+                <Text style={[styles.detailMeta, { color: colors.mutedText }]}>
+                  {formatDate(selectedBooking.date)} · {formatBookingTime(selectedBooking)}
+                </Text>
+                {selectedBooking.selectedSeats &&
+                  selectedBooking.selectedSeats.length > 0 && (
+                    <View style={styles.seatSummary}>
+                      <Text style={[styles.seatSummaryTitle, { color: colors.text }]}>
+                        Chỗ ngồi: {selectedBooking.selectedSeats.join(', ')}
+                      </Text>
+                      {selectedBookingRoom && (
+                        <RoomFloorPlan2D
+                          room={selectedBookingRoom}
+                          selectedSeatIds={selectedBooking.selectedSeats}
+                          readOnly
+                        />
+                      )}
+                    </View>
+                  )}
+                {selectedBooking.syncState === 'pending' && (
+                  <Text style={styles.pendingNotice}>
+                    {selectedBooking.syncError?.startsWith('CONFLICT:')
+                      ? `Xung đột đặt ghế: ${selectedBooking.syncError.slice('CONFLICT:'.length)} Hãy hủy đơn này trước khi chọn ghế khác.`
+                      : 'Đơn đặt phòng đang chờ đồng bộ. Ghế đã chọn vẫn được giữ trên thiết bị này.'}
+                  </Text>
+                )}
+                {selectedBooking.status === 'CONFIRMED' &&
+                  selectedBooking.syncState !== 'pending' && (
+                    <View style={styles.qrPanel}>
+                      <QRCode
+                        value={selectedBooking.id}
+                        size={210}
+                        backgroundColor="#FFFFFF"
+                        color="#111827"
+                      />
+                      <Text style={[styles.qrHint, { color: colors.mutedText }]}>
+                        Đưa mã QR này cho máy quét để check-in. Mã chỉ sử dụng được một lần.
+                      </Text>
+                    </View>
+                  )}
+                {selectedBooking.status === 'IN_USE' && (
+                  <View style={styles.extensionPanel}>
+                    <Text style={[styles.extensionTitle, { color: colors.text }]}>Gia hạn thời gian</Text>
+                    <Text style={[styles.extensionHint, { color: colors.mutedText }]}>
+                      Yêu cầu gia hạn chỉ được duyệt khi khung giờ tiếp theo còn trống.
+                    </Text>
+                    <View style={styles.extensionRow}>
+                      <TextInput
+                        style={styles.extensionInput}
+                        value={extensionMinutes}
+                        onChangeText={setExtensionMinutes}
+                        keyboardType="number-pad"
+                        accessibilityLabel="Extension duration in minutes"
+                      />
+                      <Text style={styles.minuteLabel}>phút</Text>
+                    </View>
+                    <TouchableOpacity
+                      style={[styles.extendButton, extending && styles.disabledButton]}
+                      disabled={extending}
+                      onPress={() => void handleExtend()}
+                    >
+                      <Text style={styles.extendButtonText}>
+                        {extending ? 'Đang kiểm tra...' : 'Yêu cầu gia hạn'}
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
+                )}
+                {selectedBooking.status === 'NO_SHOW' && (
+                  <Text style={styles.noShowMessage}>
+                    Đã bị hủy do quá giờ check-in. Khung giờ đã được giải phóng.
+                  </Text>
+                )}
+              </ScrollView>
               <TouchableOpacity
                 style={styles.closeButton}
                 onPress={() => setSelectedBookingId(null)}
@@ -338,12 +378,15 @@ const styles = StyleSheet.create({
   detailSheet: {
     alignItems: 'center',
     backgroundColor: '#FFFFFF',
+    maxHeight: '90%',
     borderTopLeftRadius: 24,
     borderTopRightRadius: 24,
     paddingHorizontal: 24,
     paddingTop: 12,
     paddingBottom: 30,
   },
+  detailScroll: { width: '100%', flexShrink: 1 },
+  detailScrollContent: { alignItems: 'center', paddingBottom: 8 },
   sheetHandle: {
     width: 42,
     height: 4,
@@ -354,6 +397,18 @@ const styles = StyleSheet.create({
   detailTitle: { color: '#111827', fontSize: 20, fontWeight: '700', textAlign: 'center' },
   detailSubtitle: { color: '#2563EB', fontSize: 14, fontWeight: '700', marginTop: 6 },
   detailMeta: { color: '#6B7280', fontSize: 13, marginTop: 8, marginBottom: 20 },
+  seatSummary: { width: '100%', maxWidth: 600 },
+  seatSummaryTitle: { fontSize: 14, fontWeight: '700' },
+  pendingNotice: {
+    width: '100%',
+    color: '#92400E',
+    backgroundColor: '#FEF3C7',
+    borderRadius: 10,
+    padding: 11,
+    marginTop: 12,
+    fontSize: 12,
+    lineHeight: 18,
+  },
   qrPanel: {
     alignItems: 'center',
     width: '100%',

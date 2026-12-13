@@ -9,19 +9,31 @@ import { useAppTheme } from '../presentation/theme/useAppTheme';
 interface FilterButtonProps {
   /** Callback khi người dùng bấm nút lọc */
   onPress?: () => void;
+  active?: boolean;
 }
 
-const FilterButton: React.FC<FilterButtonProps> = ({ onPress }) => {
+const FilterButton: React.FC<FilterButtonProps> = ({
+  onPress,
+  active = false,
+}) => {
   const { colors } = useAppTheme();
   return (
     <TouchableOpacity
-      style={[styles.button, { backgroundColor: colors.surface, borderColor: colors.border }]}
+      style={[
+        styles.button,
+        { backgroundColor: colors.surface, borderColor: colors.border },
+        active && styles.activeButton,
+      ]}
       activeOpacity={0.7}
       onPress={onPress}
       accessibilityRole="button"
-      accessibilityLabel="Filter rooms"
+      accessibilityLabel={active ? 'Filters active' : 'Filter rooms'}
     >
-      <Ionicons name="options-outline" size={19} color={colors.secondaryText} />
+      <Ionicons
+        name="options-outline"
+        size={19}
+        color={active ? '#2563EB' : colors.secondaryText}
+      />
     </TouchableOpacity>
   );
 };
@@ -37,6 +49,10 @@ const styles = StyleSheet.create({
     width: 40,
     height: 40,
     marginLeft: 10,
+  },
+  activeButton: {
+    backgroundColor: '#EFF6FF',
+    borderColor: '#2563EB',
   },
 });
 

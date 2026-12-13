@@ -4,6 +4,7 @@ import {
   deleteDoc,
   doc,
   getDocs,
+  onSnapshot,
   updateDoc,
   writeBatch,
 } from 'firebase/firestore';
@@ -17,6 +18,7 @@ import {
 } from './bookingService';
 import {
   DEFAULT_ROOM_TIME_SLOTS,
+  FloorPlan2D,
   Room,
   RoomStatus,
 } from '../types/room';
@@ -25,7 +27,10 @@ const ROOMS_COLLECTION = 'rooms';
 const roomsCollection = collection(db, ROOMS_COLLECTION);
 
 const isRoomStatus = (value: unknown): value is RoomStatus =>
-  value === 'available' || value === 'occupied' || value === 'booked';
+  value === 'available' ||
+  value === 'occupied' ||
+  value === 'booked' ||
+  value === 'maintenance';
 
 const normalizeTime = (value: unknown, roomId: string): string => {
   if (typeof value !== 'string') {
@@ -67,6 +72,114 @@ const normalizeRoomTimeSlots = (
   });
 };
 
+const normalizeFloorPlan2D = (
+  value: unknown,
+  roomId: string,
+): FloorPlan2D | undefined => {
+  if (value === undefined) return undefined;
+  if (!value || typeof value !== 'object') {
+    throw new Error(`Room document "${roomId}" has an invalid floorPlan2D.`);
+  }
+  const plan = value as Record<string, unknown>;
+  if (
+    plan.viewBox !== '0 0 800 500' ||
+    !Array.isArray(plan.landmarks) ||
+    !Array.isArray(plan.desks) ||
+    !Array.isArray(plan.seats)
+  ) {
+    throw new Error(`Room document "${roomId}" has an invalid floorPlan2D.`);
+  }
+  const isPosition = (entry: Record<string, unknown>) =>
+    ['x', 'y', 'width', 'height'].every(
+      (field) =>
+        typeof entry[field] === 'number' &&
+        Number.isFinite(entry[field]),
+    );
+  const landmarks = plan.landmarks.map((value, index) => {
+    if (!value || typeof value !== 'object') {
+      throw new Error(`Room document "${roomId}" has an invalid floor plan landmark.`);
+    }
+    const landmark = value as Record<string, unknown>;
+    if (
+      typeof landmark.id !== 'string' ||
+      typeof landmark.label !== 'string' ||
+      !['door', 'window', 'board', 'screen'].includes(String(landmark.type)) ||
+      !isPosition(landmark) ||
+      (landmark.rotation !== undefined && typeof landmark.rotation !== 'number')
+    ) {
+      throw new Error(`Room document "${roomId}" has an invalid floor plan landmark at ${index}.`);
+    }
+    return {
+      id: landmark.id,
+      type: landmark.type as FloorPlan2D['landmarks'][number]['type'],
+      x: landmark.x as number,
+      y: landmark.y as number,
+      width: landmark.width as number,
+      height: landmark.height as number,
+      label: landmark.label,
+      ...(typeof landmark.rotation === 'number'
+        ? { rotation: landmark.rotation }
+        : {}),
+    };
+  });
+  const desks = plan.desks.map((value, index) => {
+    if (!value || typeof value !== 'object') {
+      throw new Error(`Room document "${roomId}" has an invalid floor plan desk.`);
+    }
+    const desk = value as Record<string, unknown>;
+    if (
+      typeof desk.id !== 'string' ||
+      typeof desk.label !== 'string' ||
+      !['rect', 'round'].includes(String(desk.kind)) ||
+      !isPosition(desk)
+    ) {
+      throw new Error(`Room document "${roomId}" has an invalid floor plan desk at ${index}.`);
+    }
+    return {
+      id: desk.id,
+      kind: desk.kind as FloorPlan2D['desks'][number]['kind'],
+      x: desk.x as number,
+      y: desk.y as number,
+      width: desk.width as number,
+      height: desk.height as number,
+      label: desk.label,
+    };
+  });
+  const seats = plan.seats.map((value, index) => {
+    if (!value || typeof value !== 'object') {
+      throw new Error(`Room document "${roomId}" has an invalid floor plan seat.`);
+    }
+    const seat = value as Record<string, unknown>;
+    if (
+      typeof seat.id !== 'string' ||
+      typeof seat.x !== 'number' ||
+      !Number.isFinite(seat.x) ||
+      typeof seat.y !== 'number' ||
+      !Number.isFinite(seat.y) ||
+      typeof seat.rotation !== 'number' ||
+      !Number.isFinite(seat.rotation) ||
+      typeof seat.hasOutlet !== 'boolean' ||
+      (seat.location !== undefined && typeof seat.location !== 'string')
+    ) {
+      throw new Error(`Room document "${roomId}" has an invalid floor plan seat at ${index}.`);
+    }
+    return {
+      id: seat.id,
+      x: seat.x,
+      y: seat.y,
+      rotation: seat.rotation,
+      hasOutlet: seat.hasOutlet,
+      ...(typeof seat.location === 'string' ? { location: seat.location } : {}),
+    };
+  });
+  return {
+    viewBox: '0 0 800 500',
+    landmarks,
+    desks,
+    seats,
+  };
+};
+
 const toRoom = (id: string, data: Record<string, unknown>): Room => {
   if (
     typeof data.name !== 'string' ||
@@ -80,16 +193,42 @@ const toRoom = (id: string, data: Record<string, unknown>): Room => {
     throw new Error(`Room document "${id}" has invalid data.`);
   }
 
+  const floorPlan2D = normalizeFloorPlan2D(data.floorPlan2D, id);
   return {
     id,
     name: data.name,
     building: data.building,
     capacity: data.capacity,
     status: data.status,
+    ...(typeof data.roomType === 'string' && data.roomType.trim()
+      ? { roomType: data.roomType }
+      : {}),
+    ...(Array.isArray(data.facilities)
+      ? {
+          facilities: data.facilities.filter(
+            (facility): facility is string =>
+              typeof facility === 'string' && facility.trim().length > 0,
+          ),
+        }
+      : {}),
+    ...(typeof data.description === 'string'
+      ? { description: data.description }
+      : {}),
+    likeCount:
+      typeof data.likeCount === 'number' &&
+      Number.isSafeInteger(data.likeCount) &&
+      data.likeCount >= 0
+        ? data.likeCount
+        : 0,
+    ...(typeof data.bookingRevision === 'number' &&
+    Number.isFinite(data.bookingRevision)
+      ? { bookingRevision: data.bookingRevision }
+      : {}),
     timeSlots:
       data.timeSlots === undefined
         ? [...DEFAULT_ROOM_TIME_SLOTS]
         : normalizeRoomTimeSlots(data.timeSlots, id),
+    ...(floorPlan2D ? { floorPlan2D } : {}),
     ...(typeof data.imageUrl === 'string' ? { imageUrl: data.imageUrl } : {}),
   };
 };
@@ -109,12 +248,34 @@ export const getRooms = async (
       ...room,
       bookingCount,
       status:
-        bookingCount >= room.capacity
-          ? 'occupied'
-          : 'available',
+        room.status === 'maintenance'
+          ? 'maintenance'
+          : bookingCount >= room.capacity
+            ? 'occupied'
+            : 'available',
     };
   });
 };
+
+export const subscribeToRoomInventory = (
+  onRooms: (rooms: Room[]) => void,
+  onError: (error: Error) => void,
+): (() => void) =>
+  onSnapshot(
+    roomsCollection,
+    (snapshot) => {
+      try {
+        onRooms(
+          snapshot.docs.map((roomDoc) => toRoom(roomDoc.id, roomDoc.data())),
+        );
+      } catch (error: unknown) {
+        onError(
+          error instanceof Error ? error : new Error('Invalid room data.'),
+        );
+      }
+    },
+    onError,
+  );
 
 export const addRoom = async (room: Omit<Room, 'id'>): Promise<Room> => {
   const { bookingCount: _bookingCount, ...roomData } = room;

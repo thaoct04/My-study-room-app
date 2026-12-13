@@ -2,6 +2,7 @@
 // Bottom Tab Navigator: Browse Rooms, My Bookings, Scan QR, Profile.
 
 import React from 'react';
+import { Platform } from 'react-native';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -11,6 +12,8 @@ import BrowseRoomsScreen from '../screens/BrowseRoomsScreen';
 import MyBookingsScreen from '../screens/MyBookingsScreen';
 import ScanQRCodeScreen from '../screens/ScanQRCodeScreen';
 import ProfileScreen from '../screens/ProfileScreen';
+import AdminDashboardScreen from '../screens/AdminDashboardScreen';
+import { useAppState } from '../context/AppStateContext';
 
 // Định nghĩa danh sách route và tham số của từng route (Type-safe)
 export type RootTabParamList = {
@@ -18,6 +21,7 @@ export type RootTabParamList = {
   MyBookings: undefined;
   ScanQR: undefined;
   Profile: undefined;
+  Admin: undefined;
 };
 
 const Tab = createBottomTabNavigator<RootTabParamList>();
@@ -25,6 +29,8 @@ const Tab = createBottomTabNavigator<RootTabParamList>();
 const AppNavigator: React.FC = () => {
   const insets = useSafeAreaInsets();
   const { colors } = useAppTheme();
+  const { userRole, roleLoading } = useAppState();
+  const canOpenAdmin = Platform.OS === 'web' && !roleLoading && userRole === 'admin';
 
   return (
     <Tab.Navigator
@@ -45,6 +51,9 @@ const AppNavigator: React.FC = () => {
               break;
             case 'Profile':
               iconName = focused ? 'person' : 'person-outline';
+              break;
+            case 'Admin':
+              iconName = focused ? 'settings' : 'settings-outline';
               break;
             default:
               iconName = 'ellipse-outline';
@@ -87,6 +96,13 @@ const AppNavigator: React.FC = () => {
         component={ProfileScreen}
         options={{ tabBarLabel: 'Profile' }}
       />
+      {canOpenAdmin && (
+        <Tab.Screen
+          name="Admin"
+          component={AdminDashboardScreen}
+          options={{ tabBarLabel: 'Admin' }}
+        />
+      )}
     </Tab.Navigator>
   );
 };

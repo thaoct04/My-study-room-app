@@ -44,6 +44,12 @@
     ],
     "web": {
       "bundler": "metro"
-    }
+    },
+    "extra": {
+      "eas": {
+        "projectId": "91600c21-3daa-40e5-89d4-e0b1c14dabd3"
+      }
+    },
+    "owner": "nguyenthao041005"
   }
 }

@@ -24,6 +24,10 @@ import { useAppTheme } from '../presentation/theme/useAppTheme';
 
 type AuthMode = 'signIn' | 'signUp';
 
+interface AuthScreenProps {
+  onViewIntroduction: () => void;
+}
+
 const getAuthErrorMessage = (error: unknown): string => {
   if (typeof error !== 'object' || error === null || !('code' in error)) {
     return 'An unexpected error occurred. Please try again.';
@@ -51,7 +55,7 @@ const getAuthErrorMessage = (error: unknown): string => {
   }
 };
 
-const AuthScreen: React.FC = () => {
+const AuthScreen: React.FC<AuthScreenProps> = ({ onViewIntroduction }) => {
   const { colors } = useAppTheme();
   const [mode, setMode] = useState<AuthMode>('signIn');
   const [name, setName] = useState('');
@@ -204,6 +208,17 @@ const AuthScreen: React.FC = () => {
               <Text style={styles.linkText}>{isSignUp ? 'Sign in' : 'Sign up'}</Text>
             </TouchableOpacity>
           </View>
+
+          <TouchableOpacity
+            style={styles.welcomeLink}
+            onPress={onViewIntroduction}
+            disabled={loading}
+          >
+            <Text style={[styles.welcomeLinkText, { color: colors.mutedText }]}>
+              View app introduction
+            </Text>
+          </TouchableOpacity>
+
         </View>
       </KeyboardAvoidingView>
     </SafeAreaView>
@@ -265,6 +280,14 @@ const styles = StyleSheet.create({
     marginTop: 22,
   },
   switchText: { color: '#6B7280', fontSize: 14 },
+  welcomeLink: {
+    marginTop: 18,
+    alignItems: 'center',
+  },
+  welcomeLinkText: {
+    fontSize: 13,
+    textDecorationLine: 'underline',
+  },
 });
 
 export default AuthScreen;

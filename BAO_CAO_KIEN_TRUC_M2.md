@@ -25,6 +25,10 @@ Dự án tổ chức mã nguồn theo các lớp presentation, domain và data. 
 4. Khi kết nối được khôi phục, NetInfo kích hoạt đồng bộ booking đang chờ. Repository kiểm tra phòng, sức chứa và booking có thời gian giao nhau trước khi ghi lên Firestore; khi thành công, bản ghi chuyển sang `synced`.
 5. Khi tải dữ liệu người dùng, booking từ Firestore được ánh xạ vào entity và cập nhật cache SQLite. `AppStateContext` cung cấp dữ liệu cho các màn hình và đăng ký lắng nghe thay đổi booking.
 
+### Bản đồ mặt bằng 2D
+
+`RoomFloorPlan2D` hiển thị mặt bằng SVG theo `viewBox="0 0 800 500"`; dữ liệu `floorPlan2D` của phòng gồm landmarks, bàn và ghế với tọa độ, góc xoay, mã ghế và thuộc tính ổ cắm. Khi đặt phòng, sơ đồ tải các ghế đã được đặt theo ngày/khung giờ từ Firestore và gộp với các booking `pending` trong SQLite. Booking lưu danh sách `selectedSeats`; nếu đồng bộ phát hiện ghế đã bị đặt trên server, thông báo xung đột được lưu vào `sync_error` để người dùng nhận biết và xử lý.
+
 ### Quản lý trạng thái
 
 Dự án sử dụng **React Context và React Hooks** (`useState`, `useEffect`, `useMemo`, `useCallback`) trong `AppStateContext`; đây là bộ điều khiển trạng thái đang triển khai, không phải Zustand hoặc Riverpod. Giao diện và dữ liệu booking có luồng trạng thái riêng; chế độ sáng/tối được quản lý bởi `AppThemeProvider` và lưu lựa chọn bằng AsyncStorage.
@@ -52,6 +56,7 @@ erDiagram
         string building
         number capacity
         string status
+        json floorPlan2D
         array timeSlots
         string imageUrl
         number bookingRevision
@@ -67,6 +72,7 @@ erDiagram
         string startTime
         string endTime
         string status
+        array selectedSeats
         timestamp startAt
         timestamp endAt
         timestamp createdAt
@@ -82,6 +88,7 @@ erDiagram
         string start_time
         string end_time
         string status
+        string selected_seats
         string sync_state
         string sync_error
     }
@@ -97,14 +104,14 @@ erDiagram
 
 #### Collection `bookings`
 
-- Document ID là mã booking; các trường nghiệp vụ gồm `userId`, `roomId`, `roomName`, `building`, `date`, `slot`, `startTime`, `endTime`, `status` và tùy chọn `seatNumber`.
+- Document ID là mã booking; các trường nghiệp vụ gồm `userId`, `roomId`, `roomName`, `building`, `date`, `slot`, `startTime`, `endTime`, `status` và danh sách `selectedSeats` (tùy chọn với booking cũ).
 - Khi tạo booking, Firestore lưu thêm `startAt`, `endAt`, `createdAt`, `checkInStartsAt`, `checkInEndsAt` để phục vụ kiểm tra thời gian và check-in.
 - Trạng thái ứng dụng gồm `CONFIRMED`, `IN_USE`, `COMPLETED`, `NO_SHOW`.
 
 #### Bảng SQLite `bookings`
 
-- Lưu dữ liệu booking cục bộ với khóa chính `id`, các trường phòng/người dùng/thời gian/trạng thái và `seat_number`.
-- `sync_state` nhận `pending` hoặc `synced`; `sync_error` lưu lỗi đồng bộ gần nhất.
+- Lưu dữ liệu booking cục bộ với khóa chính `id`, các trường phòng/người dùng/thời gian/trạng thái, `seat_number` cũ và `selected_seats` dạng JSON.
+- `sync_state` nhận `pending` hoặc `synced`; `sync_error` lưu lỗi đồng bộ gần nhất, gồm cả xung đột ghế cần người dùng xử lý.
 - Có index theo `(user_id, date)` và `sync_state`.
 
 ### Chính sách bảo mật
@@ -123,8 +130,8 @@ Dự án sử dụng **Cloud Firestore Security Rules**, không dùng RLS của 
 
 ## 3. TIẾN TRÌNH TRIỂN KHAI TÍNH NĂNG CỐT LÕI
 
-- **Nhánh / thẻ GitHub M2:** [Điền URL nhánh hoặc tag milestone 2]
-- **Video minh họa Giai đoạn 2 (2–3 phút):** [Điền URL video]
+- **Nhánh / thẻ GitHub M2:** (https://github.com/thaoct04/My-study-room-app/releases/tag/milestone2)
+- **Video minh họa Giai đoạn 2 (2–3 phút):** [https://youtube.com/shorts/897RNDWsqw8?feature=share]
 
 ### Nội dung video đề xuất
 

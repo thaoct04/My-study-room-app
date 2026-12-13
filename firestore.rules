@@ -7,7 +7,44 @@ service cloud.firestore {
     }
 
     function isAdmin() {
-      return signedIn() && request.auth.token.admin == true;
+      return signedIn()
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && get(/databases/$(database)/documents/users/$(request.auth.uid))
+          .data.get('role', '') == 'admin';
+    }
+
+    function isConfiguredAdmin() {
+      return signedIn()
+        && request.auth.uid == '1mFLSJqu0STLHkrr8GCSOhKgOFN2';
+    }
+
+    function validNewUser(userId) {
+      return signedIn()
+        && request.auth.uid == userId
+        && request.resource.data.keys().hasOnly(['email', 'role'])
+        && request.resource.data.email == request.auth.token.get('email', '')
+        && (request.resource.data.role == 'student'
+          || (request.resource.data.role == 'admin' && isConfiguredAdmin()));
+    }
+
+    function validAdminRolePromotion(userId) {
+      return signedIn()
+        && request.auth.uid == userId
+        && isConfiguredAdmin()
+        && resource.data.get('role', '') != 'admin'
+        && request.resource.data.role == 'admin'
+        && request.resource.data.email == request.auth.token.get('email', '')
+        && request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['email', 'role']);
+    }
+
+    function validSelfUserUpdate(userId) {
+      return signedIn()
+        && request.auth.uid == userId
+        && request.resource.data.email == request.auth.token.get('email', '')
+        && request.resource.data.get('role', '') == resource.data.get('role', '')
+        && request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['email', 'displayName']);
     }
 
     function isScanner() {
@@ -25,12 +62,37 @@ service cloud.firestore {
           == get(roomPath).data.get('bookingRevision', 0) + 1;
     }
 
+    function validRoomLikeCountUpdate(roomId) {
+      let favoritesPath = /databases/$(database)/documents/userFavorites/$(request.auth.uid);
+      let oldRoomIds = exists(favoritesPath)
+        ? get(favoritesPath).data.get('roomIds', [])
+        : [];
+      let newRoomIds = existsAfter(favoritesPath)
+        ? getAfter(favoritesPath).data.get('roomIds', [])
+        : [];
+      let wasLiked = oldRoomIds.hasAny([roomId]);
+      let isLiked = newRoomIds.hasAny([roomId]);
+      let oldCount = resource.data.get('likeCount', 0);
+      let newCount = request.resource.data.likeCount;
+      return signedIn()
+        && request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['likeCount'])
+        && oldCount is number
+        && newCount is number
+        && oldCount >= 0
+        && newCount >= 0
+        && ((!wasLiked && isLiked && newCount == oldCount + 1)
+          || (wasLiked && !isLiked && oldCount > 0
+            && newCount == oldCount - 1));
+    }
+
     function validRoom() {
       return request.resource.data.name is string
         && request.resource.data.building is string
         && request.resource.data.capacity is number
         && request.resource.data.capacity >= 1
-        && request.resource.data.status in ['available', 'occupied', 'booked'];
+        && request.resource.data.status
+          in ['available', 'occupied', 'booked', 'maintenance'];
     }
 
     function validNewBooking() {
@@ -43,6 +105,7 @@ service cloud.firestore {
         && request.resource.data.slot is string
         && request.resource.data.startTime is string
         && request.resource.data.endTime is string
+        && request.resource.data.get('selectedSeats', []) is list
         && request.resource.data.startAt is timestamp
         && request.resource.data.endAt is timestamp
         && request.resource.data.endAt > request.resource.data.startAt
@@ -66,6 +129,7 @@ service cloud.firestore {
           'building',
           'date',
           'slot',
+          'selectedSeats',
           'startTime',
           'endTime',
           'startAt',
@@ -136,30 +200,80 @@ service cloud.firestore {
 
     match /rooms/{roomId} {
       allow read: if signedIn();
-      allow create: if isAdmin()
-        || (signedIn() && roomId in ['1', '2', '3', '4', '5', '6', '7', '8']
-          && validRoom());
+      allow create: if isAdmin() && validRoom();
       allow update: if isAdmin()
         || (signedIn()
           && request.resource.data.diff(resource.data).affectedKeys()
             .hasOnly(['bookingRevision'])
           && request.resource.data.bookingRevision
-            == resource.data.get('bookingRevision', 0) + 1);
+            == resource.data.get('bookingRevision', 0) + 1)
+        || validRoomLikeCountUpdate(roomId);
       allow delete: if isAdmin();
+
+      match /comments/{commentId} {
+        allow read: if signedIn();
+        allow create: if signedIn()
+          && request.resource.data.keys().hasOnly([
+            'userId',
+            'studentName',
+            'tags',
+            'content',
+            'createdAt'
+          ])
+          && request.resource.data.userId == request.auth.uid
+          && request.resource.data.studentName is string
+          && request.resource.data.studentName.size() > 0
+          && request.resource.data.studentName.size() <= 100
+          && request.resource.data.tags is list
+          && request.resource.data.tags.size() <= 8
+          && request.resource.data.content is string
+          && request.resource.data.content.size() <= 1000
+          && (request.resource.data.content.size() > 0
+            || request.resource.data.tags.size() > 0)
+          && request.resource.data.createdAt == request.time;
+        allow update, delete: if false;
+      }
     }
 
     match /bookings/{bookingId} {
       allow read: if signedIn();
       allow create: if signedIn()
         && validNewBooking()
+        && exists(/databases/$(database)/documents/rooms/$(request.resource.data.roomId))
+        && get(/databases/$(database)/documents/rooms/$(request.resource.data.roomId))
+          .data.get('status', 'available') != 'maintenance'
         && roomRevisionIncremented(request.resource.data.roomId);
-      allow update: if validTimestampBackfill()
+      allow update: if isAdmin()
+        || validTimestampBackfill()
         || ((isBookingOwner() || isScanner() || isAdmin()) && validCheckIn())
         || (isBookingOwner() && validExtension());
-      allow delete: if isBookingOwner()
-        && (resource.data.status == 'CONFIRMED'
-          || resource.data.status == 'active')
-        && roomRevisionIncremented(resource.data.roomId);
+      allow delete: if isAdmin()
+        || (isBookingOwner()
+          && (resource.data.status == 'CONFIRMED'
+            || resource.data.status == 'active')
+          && roomRevisionIncremented(resource.data.roomId));
+    }
+
+    match /users/{userId} {
+      allow read: if signedIn() && (request.auth.uid == userId || isAdmin());
+      allow create: if validNewUser(userId);
+      allow update: if isAdmin()
+        || validSelfUserUpdate(userId)
+        || validAdminRolePromotion(userId);
+      allow delete: if isAdmin();
+    }
+
+    match /userFavorites/{userId} {
+      allow read: if signedIn() && request.auth.uid == userId;
+      allow create, update: if signedIn()
+        && request.auth.uid == userId
+        && request.resource.data.keys().hasOnly(['roomIds', 'updatedAt'])
+        && request.resource.data.roomIds is list
+        && request.resource.data.updatedAt == request.time;
+    }
+
+    match /{path=**}/comments/{commentId} {
+      allow read, delete: if isAdmin();
     }
 
     match /{document=**} {

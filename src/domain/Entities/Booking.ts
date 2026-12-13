@@ -16,4 +16,7 @@ export interface Booking {
   endTime: string;
   status: BookingStatus;
   seatNumber?: number;
+  selectedSeats?: string[];
+  syncState?: 'pending' | 'synced';
+  syncError?: string;
 }

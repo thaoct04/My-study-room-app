@@ -12,6 +12,7 @@ export interface BookingLocalDTO {
   end_time: string;
   status: string;
   seat_number: number | null;
+  selected_seats: string;
   sync_state: BookingSyncState;
   sync_error: string | null;
 }
@@ -27,4 +28,5 @@ export interface BookingFirestoreDTO {
   endTime: string;
   status: string;
   seatNumber?: number;
+  selectedSeats?: string[];
 }

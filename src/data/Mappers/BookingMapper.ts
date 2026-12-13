@@ -33,6 +33,18 @@ export const toBookingEntity = (dto: BookingLocalDTO): Booking => {
   ) {
     throw new Error(`Booking "${dto.id}" has an invalid seat number.`);
   }
+  let selectedSeats: unknown;
+  try {
+    selectedSeats = JSON.parse(dto.selected_seats);
+  } catch {
+    throw new Error(`Booking "${dto.id}" has invalid selected seats.`);
+  }
+  if (
+    !Array.isArray(selectedSeats) ||
+    selectedSeats.some((seatId) => typeof seatId !== 'string')
+  ) {
+    throw new Error(`Booking "${dto.id}" has invalid selected seats.`);
+  }
 
   return {
     id: requireString(dto.id, 'id', dto.id),
@@ -46,6 +58,9 @@ export const toBookingEntity = (dto: BookingLocalDTO): Booking => {
     endTime: requireString(dto.end_time, 'endTime', dto.id),
     status,
     ...(dto.seat_number !== null ? { seatNumber: dto.seat_number } : {}),
+    ...(selectedSeats.length > 0 ? { selectedSeats } : {}),
+    syncState: dto.sync_state,
+    ...(dto.sync_error ? { syncError: dto.sync_error } : {}),
   };
 };
 
@@ -64,6 +79,7 @@ export const toBookingLocalDTO = (
   end_time: booking.endTime,
   status: booking.status,
   seat_number: booking.seatNumber ?? null,
+  selected_seats: JSON.stringify(booking.selectedSeats ?? []),
   sync_state: syncState,
   sync_error: null,
 });
@@ -83,6 +99,9 @@ export const toBookingFirestoreDTO = (
   ...(booking.seatNumber !== undefined
     ? { seatNumber: booking.seatNumber }
     : {}),
+  ...(booking.selectedSeats && booking.selectedSeats.length > 0
+    ? { selectedSeats: booking.selectedSeats }
+    : {}),
 });
 
 export const fromBookingFirestoreDTO = (
@@ -94,11 +113,19 @@ export const fromBookingFirestoreDTO = (
     throw new Error(`Booking "${id}" has invalid status.`);
   }
   const seatNumber = dto.seatNumber;
+  const selectedSeats = dto.selectedSeats;
   if (
     seatNumber !== undefined &&
     (typeof seatNumber !== 'number' || !Number.isFinite(seatNumber))
   ) {
     throw new Error(`Booking "${id}" has an invalid seat number.`);
+  }
+  if (
+    selectedSeats !== undefined &&
+    (!Array.isArray(selectedSeats) ||
+      selectedSeats.some((seatId) => typeof seatId !== 'string'))
+  ) {
+    throw new Error(`Booking "${id}" has invalid selected seats.`);
   }
 
   return {
@@ -113,5 +140,9 @@ export const fromBookingFirestoreDTO = (
     endTime: requireString(dto.endTime, 'endTime', id),
     status,
     ...(seatNumber !== undefined ? { seatNumber } : {}),
+    ...(Array.isArray(selectedSeats) && selectedSeats.length > 0
+      ? { selectedSeats }
+      : {}),
+    syncState: 'synced',
   };
 };

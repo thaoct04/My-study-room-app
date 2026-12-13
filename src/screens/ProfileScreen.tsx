@@ -15,7 +15,10 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { useNavigation } from '@react-navigation/native';
+import type { NavigationProp } from '@react-navigation/native';
 import { signOut, updateProfile as updateFirebaseProfile } from 'firebase/auth';
+import { useNetInfo } from '@react-native-community/netinfo';
 
 import { useAppState, UserProfile } from '../context/AppStateContext';
 import { auth } from '../config/firebase';
@@ -23,13 +26,68 @@ import {
   ThemeMode,
   useAppTheme,
 } from '../presentation/theme/useAppTheme';
+import BookingCalendarScreen from './BookingCalendarScreen';
+import BookingHistoryScreen from './BookingHistoryScreen';
+import FavoriteRoomsScreen from './FavoriteRoomsScreen';
+import OfflineSyncScreen from './OfflineSyncScreen';
+
+type ProfileMenuKey = 'history' | 'calendar' | 'favorites' | 'sync';
+
+const PROFILE_MENU: Array<{
+  key: ProfileMenuKey;
+  icon: keyof typeof Ionicons.glyphMap;
+  title: string;
+  subtitle: string;
+}> = [
+  {
+    key: 'history',
+    icon: 'time-outline',
+    title: 'Lịch sử đặt phòng',
+    subtitle: 'Xem các lượt đặt trước và đặt lại nhanh',
+  },
+  {
+    key: 'calendar',
+    icon: 'calendar-outline',
+    title: 'Bộ lịch đặt phòng',
+    subtitle: 'Theo dõi lịch đặt theo tuần',
+  },
+  {
+    key: 'favorites',
+    icon: 'heart-outline',
+    title: 'Phòng đã thích',
+    subtitle: 'Danh sách phòng bạn đã lưu',
+  },
+  {
+    key: 'sync',
+    icon: 'sync-outline',
+    title: 'Đồng bộ dữ liệu Offline',
+    subtitle: 'Kiểm tra và gửi các tác vụ đang chờ',
+  },
+];
 
 const ProfileScreen: React.FC = () => {
   const { colors, themeMode, setThemeMode } = useAppTheme();
-  const { profile, updateProfile, scanIdCardUseCase } = useAppState();
+  const {
+    profile,
+    bookings,
+    favoriteRoomIds,
+    updateProfile,
+    scanIdCardUseCase,
+    userRole,
+    roleLoading,
+    roleError,
+  } = useAppState();
+  const navigation = useNavigation<NavigationProp<{ Admin: undefined }>>();
+  const network = useNetInfo();
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState<UserProfile>(profile);
   const [scanning, setScanning] = useState(false);
+  const [activeMenu, setActiveMenu] = useState<ProfileMenuKey | null>(null);
+  const online =
+    network.isConnected === true && network.isInternetReachable !== false;
+  const activeMenuTitle = PROFILE_MENU.find(
+    (item) => item.key === activeMenu,
+  )?.title;
 
   useEffect(() => {
     if (editing) setDraft(profile);
@@ -142,6 +200,31 @@ const ProfileScreen: React.FC = () => {
     <SafeAreaView style={[styles.safeArea, { backgroundColor: colors.background }]} edges={['top']}>
       <ScrollView contentContainerStyle={styles.content}>
         <Text style={[styles.pageTitle, { color: colors.text }]}>Profile</Text>
+        <View
+          style={[
+            styles.statsCard,
+            { backgroundColor: colors.surface, borderColor: colors.border },
+          ]}
+        >
+          <ProfileStat
+            icon="business-outline"
+            value={bookings.length}
+            label="Đã đặt"
+          />
+          <View style={[styles.statDivider, { backgroundColor: colors.border }]} />
+          <ProfileStat
+            icon="heart-outline"
+            value={favoriteRoomIds.length}
+            label="Đã thích"
+          />
+          <View style={[styles.statDivider, { backgroundColor: colors.border }]} />
+          <ProfileStat
+            icon={online ? 'wifi-outline' : 'cloud-offline-outline'}
+            value={online ? 'Online' : 'Offline'}
+            label="Trạng thái mạng"
+            online={online}
+          />
+        </View>
         <View style={[styles.profileCard, { backgroundColor: colors.surface, borderColor: colors.border }]}>
           <View style={styles.avatar}>
             <Ionicons name="person" size={38} color="#2563EB" />
@@ -153,6 +236,22 @@ const ProfileScreen: React.FC = () => {
             <Text style={styles.editButtonText}>Edit profile</Text>
           </TouchableOpacity>
         </View>
+        {Platform.OS === 'web' && !roleLoading && userRole === 'admin' && (
+          <TouchableOpacity
+            style={styles.adminButton}
+            onPress={() => navigation.navigate('Admin')}
+            accessibilityRole="button"
+          >
+            <Ionicons name="shield-checkmark-outline" size={19} color="#FFFFFF" />
+            <Text style={styles.adminButtonText}>Mở Trang Quản trị</Text>
+            <Ionicons name="arrow-forward" size={17} color="#FFFFFF" />
+          </TouchableOpacity>
+        )}
+        {Platform.OS === 'web' && roleError && (
+          <Text style={[styles.roleError, { color: colors.mutedText }]}>
+            Không thể xác minh quyền truy cập Admin: {roleError}
+          </Text>
+        )}
 
         <Text style={[styles.sectionTitle, { color: colors.text }]}>
           Appearance
@@ -210,6 +309,47 @@ const ProfileScreen: React.FC = () => {
               );
             })}
           </View>
+        </View>
+
+        <Text style={[styles.sectionTitle, { color: colors.text }]}>
+          Chức năng
+        </Text>
+        <View
+          style={[
+            styles.menuCard,
+            { backgroundColor: colors.surface, borderColor: colors.border },
+          ]}
+        >
+          {PROFILE_MENU.map((item, index) => (
+            <React.Fragment key={item.key}>
+              {index > 0 && (
+                <View style={[styles.divider, { backgroundColor: colors.border }]} />
+              )}
+              <TouchableOpacity
+                style={styles.menuRow}
+                onPress={() => setActiveMenu(item.key)}
+                accessibilityRole="button"
+                accessibilityLabel={item.title}
+              >
+                <View style={styles.menuIcon}>
+                  <Ionicons name={item.icon} size={19} color="#2563EB" />
+                </View>
+                <View style={styles.menuText}>
+                  <Text style={[styles.menuTitle, { color: colors.text }]}>
+                    {item.title}
+                  </Text>
+                  <Text style={[styles.menuSubtitle, { color: colors.mutedText }]}>
+                    {item.subtitle}
+                  </Text>
+                </View>
+                <Ionicons
+                  name="chevron-forward"
+                  size={19}
+                  color={colors.mutedText}
+                />
+              </TouchableOpacity>
+            </React.Fragment>
+          ))}
         </View>
 
         <Text style={[styles.sectionTitle, { color: colors.text }]}>Contact information</Text>
@@ -366,7 +506,74 @@ const ProfileScreen: React.FC = () => {
           </View>
         </View>
       </Modal>
+
+      <Modal
+        visible={activeMenu !== null}
+        animationType="slide"
+        onRequestClose={() => setActiveMenu(null)}
+      >
+        <SafeAreaView
+          style={[styles.menuScreen, { backgroundColor: colors.background }]}
+          edges={['top', 'bottom']}
+        >
+          <View
+            style={[
+              styles.menuHeader,
+              { backgroundColor: colors.surface, borderBottomColor: colors.border },
+            ]}
+          >
+            <TouchableOpacity
+              style={styles.backButton}
+              onPress={() => setActiveMenu(null)}
+              accessibilityLabel="Quay lại hồ sơ"
+            >
+              <Ionicons name="arrow-back" size={22} color={colors.text} />
+            </TouchableOpacity>
+            <Text style={[styles.menuHeaderTitle, { color: colors.text }]}>
+              {activeMenuTitle}
+            </Text>
+            <View style={styles.backButton} />
+          </View>
+          {activeMenu === 'history' && <BookingHistoryScreen />}
+          {activeMenu === 'calendar' && <BookingCalendarScreen />}
+          {activeMenu === 'favorites' && <FavoriteRoomsScreen />}
+          {activeMenu === 'sync' && <OfflineSyncScreen />}
+        </SafeAreaView>
+      </Modal>
     </SafeAreaView>
+  );
+};
+
+interface ProfileStatProps {
+  icon: keyof typeof Ionicons.glyphMap;
+  value: number | string;
+  label: string;
+  online?: boolean;
+}
+
+const ProfileStat: React.FC<ProfileStatProps> = ({
+  icon,
+  value,
+  label,
+  online,
+}) => {
+  const { colors } = useAppTheme();
+  const valueColor =
+    online === undefined
+      ? colors.text
+      : online
+        ? '#16A34A'
+        : '#D97706';
+  return (
+    <View style={styles.stat}>
+      <Ionicons name={icon} size={17} color={valueColor} />
+      <Text style={[styles.statValue, { color: valueColor }]} numberOfLines={1}>
+        {value}
+      </Text>
+      <Text style={[styles.statLabel, { color: colors.mutedText }]} numberOfLines={1}>
+        {label}
+      </Text>
+    </View>
   );
 };
 
@@ -395,6 +602,18 @@ const styles = StyleSheet.create({
   safeArea: { flex: 1, backgroundColor: '#F9FAFB' },
   content: { padding: 20, paddingBottom: 30 },
   pageTitle: { fontSize: 26, fontWeight: '700', color: '#111827', marginBottom: 20 },
+  statsCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderRadius: 16,
+    borderWidth: 1,
+    paddingVertical: 15,
+    marginBottom: 16,
+  },
+  stat: { flex: 1, alignItems: 'center', gap: 5, paddingHorizontal: 3 },
+  statValue: { fontSize: 15, fontWeight: '800' },
+  statLabel: { fontSize: 10, textAlign: 'center' },
+  statDivider: { width: 1, height: 39 },
   profileCard: {
     alignItems: 'center',
     backgroundColor: '#FFFFFF',
@@ -424,6 +643,18 @@ const styles = StyleSheet.create({
     marginTop: 18,
   },
   editButtonText: { color: '#FFFFFF', fontSize: 14, fontWeight: '700', marginLeft: 7 },
+  adminButton: {
+    minHeight: 50,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 10,
+    backgroundColor: '#1D4ED8',
+    borderRadius: 13,
+    marginTop: 16,
+  },
+  adminButtonText: { color: '#FFFFFF', fontSize: 14, fontWeight: '700' },
+  roleError: { marginTop: 8, fontSize: 12, lineHeight: 17 },
   sectionTitle: { fontSize: 16, fontWeight: '700', color: '#111827', marginTop: 24, marginBottom: 10 },
   infoCard: { backgroundColor: '#FFFFFF', borderRadius: 16, paddingHorizontal: 15, borderWidth: 1, borderColor: '#E5E7EB' },
   infoRow: { flexDirection: 'row', alignItems: 'center', paddingVertical: 15 },
@@ -452,6 +683,38 @@ const styles = StyleSheet.create({
   },
   themeOptionText: { flex: 1, fontSize: 14, fontWeight: '600' },
   divider: { height: 1, backgroundColor: '#F3F4F6' },
+  menuCard: {
+    borderWidth: 1,
+    borderRadius: 16,
+    paddingHorizontal: 14,
+  },
+  menuRow: { minHeight: 69, flexDirection: 'row', alignItems: 'center', gap: 11 },
+  menuIcon: {
+    width: 38,
+    height: 38,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: 11,
+    backgroundColor: '#EFF6FF',
+  },
+  menuText: { flex: 1 },
+  menuTitle: { fontSize: 13, fontWeight: '700' },
+  menuSubtitle: { marginTop: 3, fontSize: 11 },
+  menuScreen: { flex: 1 },
+  menuHeader: {
+    minHeight: 54,
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderBottomWidth: 1,
+    paddingHorizontal: 12,
+  },
+  backButton: {
+    width: 40,
+    height: 40,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  menuHeaderTitle: { flex: 1, fontSize: 17, fontWeight: '700', textAlign: 'center' },
   notice: { flexDirection: 'row', alignItems: 'flex-start', marginTop: 18, gap: 8 },
   noticeText: { flex: 1, color: '#6B7280', fontSize: 13, lineHeight: 18 },
   signOutButton: {

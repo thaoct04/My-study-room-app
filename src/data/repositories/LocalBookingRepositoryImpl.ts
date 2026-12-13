@@ -33,8 +33,17 @@ const DATABASE_NAME = 'study-room-booking.db';
 const BOOKINGS_COLLECTION = 'bookings';
 const ROOMS_COLLECTION = 'rooms';
 const CHECK_IN_GRACE_MS = 15 * 60 * 1000;
+const BOOKING_SELECT = `id, room_id, room_name, building, date, slot, user_id,
+  start_time, end_time, status, seat_number, selected_seats, sync_state, sync_error`;
 
 let databasePromise: Promise<SQLiteDatabase> | undefined;
+
+class SeatBookingConflictError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'SeatBookingConflictError';
+  }
+}
 
 const getDatabase = (): Promise<SQLiteDatabase> => {
   if (!databasePromise) {
@@ -54,6 +63,7 @@ const getDatabase = (): Promise<SQLiteDatabase> => {
               end_time TEXT NOT NULL,
               status TEXT NOT NULL,
               seat_number INTEGER,
+              selected_seats TEXT NOT NULL DEFAULT '[]',
               sync_state TEXT NOT NULL CHECK (sync_state IN ('pending', 'synced')),
               sync_error TEXT
             );
@@ -62,6 +72,14 @@ const getDatabase = (): Promise<SQLiteDatabase> => {
             CREATE INDEX IF NOT EXISTS bookings_sync_state_idx
               ON bookings (sync_state);
           `);
+          const columns = await database.getAllAsync<{ name: string }>(
+            'PRAGMA table_info(bookings)',
+          );
+          if (!columns.some((column) => column.name === 'selected_seats')) {
+            await database.execAsync(
+              "ALTER TABLE bookings ADD COLUMN selected_seats TEXT NOT NULL DEFAULT '[]'",
+            );
+          }
           return database;
         } catch (error: unknown) {
           await database.closeAsync();
@@ -165,7 +183,47 @@ const valuesForLocalWrite = (booking: BookingLocalDTO) => [
   booking.end_time,
   booking.status,
   booking.seat_number,
+  booking.selected_seats,
 ];
+
+const selectedSeatIds = (value: unknown, bookingId: string): string[] => {
+  let parsed: unknown;
+  try {
+    parsed = typeof value === 'string' ? JSON.parse(value) : value;
+  } catch {
+    throw new Error(`Booking "${bookingId}" has invalid selected seats.`);
+  }
+  if (
+    !Array.isArray(parsed) ||
+    parsed.some((seatId) => typeof seatId !== 'string')
+  ) {
+    throw new Error(`Booking "${bookingId}" has invalid selected seats.`);
+  }
+  return parsed;
+};
+
+const overlapsRange = (
+  booking: Record<string, unknown>,
+  start: number,
+  end: number,
+): boolean => {
+  const fallback = getBookingTimeRange(
+    String(booking.date),
+    String(booking.slot),
+  );
+  const bookingStart = Date.parse(
+    typeof booking.startTime === 'string'
+      ? booking.startTime
+      : fallback.startTime,
+  );
+  const bookingEnd = Date.parse(
+    typeof booking.endTime === 'string' ? booking.endTime : fallback.endTime,
+  );
+  if (!Number.isFinite(bookingStart) || !Number.isFinite(bookingEnd)) {
+    throw new Error('A Firestore booking has an invalid time range.');
+  }
+  return bookingStart < end && bookingEnd > start;
+};
 
 export class LocalBookingRepositoryImpl implements BookingRepository {
   private syncInFlight: Promise<void> | undefined;
@@ -196,6 +254,14 @@ export class LocalBookingRepositoryImpl implements BookingRepository {
     if (Date.parse(endTime) <= Date.now()) {
       throw new Error('Booking time slot has already ended.');
     }
+    const selectedSeats = input.selectedSeats ?? [];
+    if (
+      !Array.isArray(selectedSeats) ||
+      selectedSeats.some((seatId) => typeof seatId !== 'string' || !seatId.trim()) ||
+      new Set(selectedSeats).size !== selectedSeats.length
+    ) {
+      throw new Error('Selected seats must be a list of unique seat ids.');
+    }
     const booking: Booking = {
       id: doc(collection(db, BOOKINGS_COLLECTION)).id,
       roomId: input.room.id,
@@ -207,13 +273,15 @@ export class LocalBookingRepositoryImpl implements BookingRepository {
       startTime,
       endTime,
       status: 'CONFIRMED',
+      selectedSeats,
+      syncState: 'pending',
     };
     const database = await getDatabase();
     await database.runAsync(
       `INSERT INTO bookings (
         id, room_id, room_name, building, date, slot, user_id,
-        start_time, end_time, status, seat_number, sync_state, sync_error
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', NULL)`,
+        start_time, end_time, status, seat_number, selected_seats, sync_state, sync_error
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', NULL)`,
       ...valuesForLocalWrite(toBookingLocalDTO(booking)),
     );
 
@@ -227,7 +295,14 @@ export class LocalBookingRepositoryImpl implements BookingRepository {
         );
       }
     }
-    return booking;
+    const rows = await database.getAllAsync<BookingLocalDTO>(
+      `SELECT ${BOOKING_SELECT} FROM bookings WHERE id = ?`,
+      booking.id,
+    );
+    if (!rows[0]) {
+      throw new Error(`Booking "${booking.id}" was not retained locally.`);
+    }
+    return toBookingEntity(rows[0]);
   }
 
   async findByUserId(userId: string): Promise<Booking[]> {
@@ -257,12 +332,93 @@ export class LocalBookingRepositoryImpl implements BookingRepository {
       }
     }
     const rows = await database.getAllAsync<BookingLocalDTO>(
-      `SELECT id, room_id, room_name, building, date, slot, user_id,
-        start_time, end_time, status, seat_number, sync_state, sync_error
+      `SELECT ${BOOKING_SELECT}
        FROM bookings WHERE user_id = ? ORDER BY date DESC, start_time DESC`,
       userId,
     );
     return rows.map(toBookingEntity);
+  }
+
+  async getBookedSeats(
+    roomId: string,
+    date: string,
+    slot: string,
+  ): Promise<string[]> {
+    const requested = getBookingTimeRange(date, slot);
+    const requestedStart = Date.parse(requested.startTime);
+    const requestedEnd = Date.parse(requested.endTime);
+    const bookedSeats = new Set<string>();
+
+    if (await isOnline()) {
+      const snapshot = await getDocs(
+        query(
+          collection(db, BOOKINGS_COLLECTION),
+          where('roomId', '==', roomId),
+          where('date', '==', date),
+        ),
+      );
+      const now = Date.now();
+      snapshot.docs.forEach((bookingDoc) => {
+        const data = bookingDoc.data();
+        if (
+          !isBookingOccupyingSlot(data, now) ||
+          !overlapsRange(data, requestedStart, requestedEnd)
+        ) {
+          return;
+        }
+        selectedSeatIds(data.selectedSeats ?? [], bookingDoc.id).forEach(
+          (seatId) => bookedSeats.add(seatId),
+        );
+      });
+    }
+
+    const database = await getDatabase();
+    const localRows = await database.getAllAsync<{
+      id: string;
+      selected_seats: string;
+    }>(
+      `SELECT id, selected_seats FROM bookings
+       WHERE room_id = ? AND date = ? AND slot = ?
+         AND sync_state = 'pending'
+         AND COALESCE(sync_error, '') NOT LIKE 'CONFLICT:%'
+         AND status NOT IN ('NO_SHOW', 'COMPLETED')`,
+      roomId,
+      date,
+      slot,
+    );
+    localRows.forEach((row) =>
+      selectedSeatIds(row.selected_seats, row.id).forEach((seatId) =>
+        bookedSeats.add(seatId),
+      ),
+    );
+    return [...bookedSeats];
+  }
+
+  async cancelPending(bookingId: string, userId: string): Promise<boolean> {
+    const database = await getDatabase();
+    const result = await database.runAsync(
+      `DELETE FROM bookings
+       WHERE id = ? AND user_id = ? AND sync_state = 'pending'`,
+      bookingId,
+      userId,
+    );
+    return result.changes > 0;
+  }
+
+  async getPendingCount(userId: string): Promise<number> {
+    if (!userId.trim()) {
+      throw new Error('A user id is required to count pending bookings.');
+    }
+    if (!auth.currentUser || auth.currentUser.uid !== userId) {
+      throw new Error('You can only count bookings for the signed-in user.');
+    }
+    const database = await getDatabase();
+    const rows = await database.getAllAsync<{ count: number }>(
+      `SELECT COUNT(*) AS count FROM bookings
+       WHERE user_id = ? AND sync_state = 'pending'`,
+      userId,
+    );
+    return rows[0]?.count ?? 0;
   }
 
   async syncPendingBookings(): Promise<void> {
@@ -279,10 +435,10 @@ export class LocalBookingRepositoryImpl implements BookingRepository {
     if (!userId) return;
     const database = await getDatabase();
     const pendingBookings = await database.getAllAsync<BookingLocalDTO>(
-      `SELECT id, room_id, room_name, building, date, slot, user_id,
-        start_time, end_time, status, seat_number, sync_state, sync_error
+      `SELECT ${BOOKING_SELECT}
        FROM bookings
        WHERE sync_state = 'pending' AND user_id = ?
+         AND COALESCE(sync_error, '') NOT LIKE 'CONFLICT:%'
        ORDER BY date, start_time`,
       userId,
     );
@@ -301,7 +457,9 @@ export class LocalBookingRepositoryImpl implements BookingRepository {
           error instanceof Error ? error.message : 'Unknown Firestore error.';
         await database.runAsync(
           'UPDATE bookings SET sync_error = ? WHERE id = ?',
-          message,
+          error instanceof SeatBookingConflictError
+            ? `CONFLICT:${message}`
+            : message,
           booking.id,
         );
         throw error;
@@ -371,9 +529,29 @@ export class LocalBookingRepositoryImpl implements BookingRepository {
       ) {
         throw new Error('The user already has a booking for this room and time.');
       }
-      if (activeBookings.length >= roomCapacity) {
+      const conflictingSeat = booking.selectedSeats?.find((seatId) =>
+        activeBookings.some((bookingDoc) =>
+          selectedSeatIds(
+            bookingDoc.data().selectedSeats ?? [],
+            bookingDoc.id,
+          ).includes(seatId),
+        ),
+      );
+      if (conflictingSeat) {
+        throw new SeatBookingConflictError(
+          `Ghế ${conflictingSeat} đã được người khác đặt trong khung giờ này. Vui lòng chọn ghế khác.`,
+        );
+      }
+      const occupiedSeatCount = activeBookings.reduce((total, bookingDoc) => {
+        const seatIds = selectedSeatIds(
+          bookingDoc.data().selectedSeats ?? [],
+          bookingDoc.id,
+        );
+        return total + Math.max(1, seatIds.length);
+      }, 0);
+      if (occupiedSeatCount >= roomCapacity) {
         throw new Error(
-          `Room "${booking.roomId}" is at capacity (${activeBookings.length}/${roomCapacity}).`,
+          `Room "${booking.roomId}" is at capacity (${occupiedSeatCount}/${roomCapacity}).`,
         );
       }
 
@@ -410,8 +588,8 @@ export class LocalBookingRepositoryImpl implements BookingRepository {
       await database.runAsync(
         `INSERT INTO bookings (
           id, room_id, room_name, building, date, slot, user_id,
-          start_time, end_time, status, seat_number, sync_state, sync_error
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'synced', NULL)
+          start_time, end_time, status, seat_number, selected_seats, sync_state, sync_error
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'synced', NULL)
         ON CONFLICT(id) DO UPDATE SET
           room_id = excluded.room_id,
           room_name = excluded.room_name,
@@ -423,6 +601,7 @@ export class LocalBookingRepositoryImpl implements BookingRepository {
           end_time = excluded.end_time,
           status = excluded.status,
           seat_number = excluded.seat_number,
+          selected_seats = excluded.selected_seats,
           sync_state = 'synced',
           sync_error = NULL`,
         ...valuesForLocalWrite(toBookingLocalDTO(booking, 'synced')),

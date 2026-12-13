@@ -90,6 +90,18 @@ const BookingListItem: React.FC<BookingListItemProps> = React.memo(
             <Text style={[styles.location, { color: colors.mutedText }]}>
               {room?.building ?? booking.building}
             </Text>
+            {booking.selectedSeats && booking.selectedSeats.length > 0 && (
+              <Text style={[styles.seats, { color: colors.secondaryText }]}>
+                Ghế: {booking.selectedSeats.join(', ')}
+              </Text>
+            )}
+            {booking.syncState === 'pending' && (
+              <Text style={styles.pendingSync}>
+                {booking.syncError?.startsWith('CONFLICT:')
+                  ? `Xung đột ghế: ${booking.syncError.slice('CONFLICT:'.length)}`
+                  : 'Chờ đồng bộ'}
+              </Text>
+            )}
             <View style={styles.metaRow}>
               <Ionicons name="calendar-outline" size={14} color={colors.mutedText} />
               <Text style={[styles.metaText, { color: colors.secondaryText }]}>
@@ -151,6 +163,8 @@ const styles = StyleSheet.create({
   inUseText: { color: '#15803D' },
   inactiveText: { color: '#6B7280' },
   location: { fontSize: 13, marginTop: 3, marginBottom: 10 },
+  seats: { fontSize: 12, marginTop: -4, marginBottom: 6 },
+  pendingSync: { color: '#B45309', fontSize: 11, fontWeight: '700', marginBottom: 5 },
   metaRow: { flexDirection: 'row', alignItems: 'center', marginTop: 4 },
   metaText: { fontSize: 13, marginLeft: 6 },
   cancelButton: { padding: 8, marginLeft: 4 },

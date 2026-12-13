@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import {
+  Alert,
   ActivityIndicator,
-  Image,
   Modal,
   Pressable,
   StyleSheet,
@@ -18,90 +19,52 @@ import FilterButton from '../components/FilterButton';
 import NotificationBadge from '../components/NotificationBadge';
 import RoomCard from '../components/RoomCard';
 import NotificationScreen from './NotificationScreen';
+import RoomDetailScreen from './RoomDetailScreen';
 import { useAppState } from '../context/AppStateContext';
-import { DEFAULT_ROOM_TIME_SLOTS, Room } from '../types/room';
+import { Room } from '../types/room';
 import { auth } from '../config/firebase';
-import {
-  BookingConflictError,
-  getBookingTimeRange,
-} from '../services/bookingService';
-import { showBookingFailure, showBookingSuccess } from '../utils/bookingAlert';
 import { useAppTheme } from '../presentation/theme/useAppTheme';
 
 const NUM_COLUMNS = 2;
-type AvailabilityFilter = 'all' | 'available' | 'unavailable';
+type RoomFilter = 'all' | 'available' | 'unavailable' | 'liked';
+const ROOM_FILTER_STORAGE_KEY = 'room-list-filter';
 
-const getDateOptions = () => {
-  const today = new Date();
-  const tomorrow = new Date();
-  tomorrow.setDate(today.getDate() + 1);
-  const toDateKey = (date: Date) =>
-    `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(
-      date.getDate(),
-    ).padStart(2, '0')}`;
-  return [
-    { key: toDateKey(today), label: 'Today' },
-    { key: toDateKey(tomorrow), label: 'Tomorrow' },
-  ];
-};
+const isRoomFilter = (value: unknown): value is RoomFilter =>
+  value === 'all' ||
+  value === 'available' ||
+  value === 'unavailable' ||
+  value === 'liked';
 
 const BrowseRoomsScreen: React.FC = () => {
   const {
     rooms,
-    bookings,
+    favoriteRoomIds,
     profile,
-    createBooking,
     loading,
-    availabilityLoading,
-    availabilityDate,
-    availabilitySlot,
     error,
     refreshData,
-    refreshRooms,
+    toggleFavoriteRoom,
   } = useAppState();
   const { colors } = useAppTheme();
   const [searchQuery, setSearchQuery] = useState('');
   const [showFilters, setShowFilters] = useState(false);
   const [showNotifications, setShowNotifications] = useState(false);
-  const [availabilityFilter, setAvailabilityFilter] =
-    useState<AvailabilityFilter>('all');
+  const [availabilityFilter, setAvailabilityFilter] = useState<RoomFilter>('all');
   const [capacityFilter, setCapacityFilter] = useState(0);
-  const [draftAvailability, setDraftAvailability] =
-    useState<AvailabilityFilter>('all');
+  const [draftAvailability, setDraftAvailability] = useState<RoomFilter>('all');
   const [draftCapacity, setDraftCapacity] = useState(0);
   const [selectedRoom, setSelectedRoom] = useState<Room | null>(null);
-  const [bookingSubmitting, setBookingSubmitting] = useState(false);
-  const dateOptions = useMemo(getDateOptions, []);
-  const [selectedDate, setSelectedDate] = useState(dateOptions[0].key);
-  const [selectedSlot, setSelectedSlot] = useState('');
-  const [now, setNow] = useState(Date.now());
-  const currentSelectedRoom = selectedRoom
-    ? rooms.find((room) => room.id === selectedRoom.id) ?? selectedRoom
-    : null;
-  const selectedRoomTimeSlots =
-    currentSelectedRoom?.timeSlots ?? DEFAULT_ROOM_TIME_SLOTS;
-  const availabilityReady =
-    availabilityDate === selectedDate &&
-    availabilitySlot === selectedSlot &&
-    !availabilityLoading;
+  const [filtersLoaded, setFiltersLoaded] = useState(false);
 
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 30_000);
-    return () => clearInterval(timer);
-  }, []);
-
-  useEffect(() => {
-    if (!selectedRoom || !selectedSlot || availabilityReady) return;
-    void refreshRooms(selectedDate, selectedSlot).catch(() => undefined);
-  }, [
-    selectedRoom?.id,
-    selectedDate,
-    selectedSlot,
-    availabilityReady,
-    refreshRooms,
-  ]);
-
-  const filteredRooms = useMemo(() => {
+  const favoriteRoomSet = useMemo(
+    () => new Set(favoriteRoomIds),
+    [favoriteRoomIds],
+  );
+  const highestLikeCount = useMemo(
+    () => Math.max(0, ...rooms.map((room) => room.likeCount ?? 0)),
+    [rooms],
+  );
+  const getMatchingRooms = useCallback((filter: RoomFilter, minCapacity: number) => {
     const query = searchQuery.trim().toLocaleLowerCase();
     return rooms.filter((room) => {
       const matchesQuery =
@@ -109,102 +72,47 @@ const BrowseRoomsScreen: React.FC = () => {
         room.name.toLocaleLowerCase().includes(query) ||
         room.building.toLocaleLowerCase().includes(query);
       const matchesAvailability =
-        availabilityFilter === 'all' ||
-        (availabilityFilter === 'available'
+        filter === 'all' ||
+        filter === 'liked' ||
+        (filter === 'available'
           ? room.status === 'available'
-          : room.status === 'occupied');
+          : room.status !== 'available');
       return (
         matchesQuery &&
         matchesAvailability &&
-        room.capacity >= capacityFilter
+        (filter !== 'liked' || favoriteRoomSet.has(room.id)) &&
+        room.capacity >= minCapacity
       );
     });
-  }, [availabilityFilter, capacityFilter, rooms, searchQuery]);
-  const draftResultCount = useMemo(() => {
-    const query = searchQuery.trim().toLocaleLowerCase();
-    return rooms.filter((room) => {
-      const matchesQuery =
-        !query ||
-        room.name.toLocaleLowerCase().includes(query) ||
-        room.building.toLocaleLowerCase().includes(query);
-      const matchesAvailability =
-        draftAvailability === 'all' ||
-        (draftAvailability === 'available'
-          ? room.status === 'available'
-          : room.status === 'occupied');
-      return matchesQuery && matchesAvailability && room.capacity >= draftCapacity;
-    }).length;
-  }, [draftAvailability, draftCapacity, rooms, searchQuery]);
-
-  const openRoom = useCallback(
-    (room: Room) => {
-      const initialSlot = (room.timeSlots ?? DEFAULT_ROOM_TIME_SLOTS)[0] ?? '';
-      setSelectedRoom(room);
-      setSelectedDate(dateOptions[0].key);
-      setSelectedSlot(initialSlot);
-      if (initialSlot) {
-        void refreshRooms(dateOptions[0].key, initialSlot).catch(() => undefined);
-      }
-    },
-    [dateOptions, refreshRooms],
-  );
-
-  const handleBooking = async () => {
-    if (!selectedRoom) return;
-    setBookingSubmitting(true);
-    try {
-      const remindersScheduled = await createBooking(
-        selectedRoom,
-        selectedDate,
-        selectedSlot,
-      );
-      setSelectedRoom(null);
-      showBookingSuccess(
-        selectedRoom.name,
-        selectedDate,
-        selectedSlot,
-        remindersScheduled,
-      );
-    } catch (bookingError: unknown) {
-      void refreshRooms(selectedDate, selectedSlot).catch(() => undefined);
-      const message =
-        bookingError instanceof BookingConflictError
-          ? bookingError.message
-          : bookingError instanceof Error
-            ? bookingError.message
-            : 'Could not create this booking. Please try again.';
-      showBookingFailure(message);
-    } finally {
-      setBookingSubmitting(false);
-    }
-  };
-
-  const isSlotFull = (room: Room, date: string, slot: string) =>
-    availabilityReady &&
-    availabilityDate === date &&
-    availabilitySlot === slot &&
-    (room.bookingCount ?? 0) >= room.capacity;
-
-  const hasOwnBooking = (room: Room, date: string, slot: string) =>
-    bookings.some(
-      (booking) =>
-        booking.roomId === room.id &&
-        booking.date === date &&
-        booking.slot === slot &&
-        booking.status === 'CONFIRMED' || booking.status === 'IN_USE',
+  }, [favoriteRoomSet, rooms, searchQuery]);
+  const filteredRooms = useMemo(() => {
+    const matches = getMatchingRooms(availabilityFilter, capacityFilter);
+    if (availabilityFilter !== 'all') return matches;
+    return [...matches].sort(
+      (first, second) =>
+        (second.likeCount ?? 0) - (first.likeCount ?? 0),
     );
+  }, [
+    availabilityFilter,
+    capacityFilter,
+    getMatchingRooms,
+  ]);
+  const draftResultCount = useMemo(() => {
+    return getMatchingRooms(draftAvailability, draftCapacity).length;
+  }, [draftAvailability, draftCapacity, getMatchingRooms]);
 
-  const isPastSlot = (date: string, slot: string) => {
-    if (!slot) return true;
-    const { startTime, endTime } = getBookingTimeRange(date, slot);
-    const start = Date.parse(startTime);
-    const end = Date.parse(endTime);
-    const isCurrentOrUpcoming =
-      (start <= now && now < end) || (now < start && now < end);
-    return !isCurrentOrUpcoming;
-  };
-
-  const selectSlot = (slot: string) => setSelectedSlot(slot);
+  const openRoom = useCallback((room: Room) => setSelectedRoom(room), []);
+  const toggleRoomLike = useCallback(
+    (room: Room) => {
+      void toggleFavoriteRoom(room.id).catch((likeError: unknown) => {
+        Alert.alert(
+          'Không thể cập nhật yêu thích',
+          likeError instanceof Error ? likeError.message : 'Vui lòng thử lại.',
+        );
+      });
+    },
+    [toggleFavoriteRoom],
+  );
 
   const openFilters = () => {
     setDraftAvailability(availabilityFilter);
@@ -214,9 +122,67 @@ const BrowseRoomsScreen: React.FC = () => {
 
   const firstName = profile.name.trim().split(/\s+/)[0] || 'there';
   const currentUserId = auth.currentUser?.uid;
+
+  useEffect(() => {
+    if (!currentUserId) {
+      setFiltersLoaded(true);
+      return undefined;
+    }
+
+    let active = true;
+    void AsyncStorage.getItem(`${ROOM_FILTER_STORAGE_KEY}:${currentUserId}`)
+      .then((stored) => {
+        if (!active || !stored) return;
+        const parsed: unknown = JSON.parse(stored);
+        if (typeof parsed !== 'object' || parsed === null) return;
+        const preferences = parsed as Record<string, unknown>;
+        if (
+          isRoomFilter(preferences.filter) &&
+          typeof preferences.capacity === 'number' &&
+          [0, 10, 25, 50].includes(preferences.capacity)
+        ) {
+          setAvailabilityFilter(preferences.filter);
+          setCapacityFilter(preferences.capacity);
+        }
+      })
+      .catch((storageError: unknown) => {
+        console.error('Could not load room list filters:', storageError);
+      })
+      .finally(() => {
+        if (active) setFiltersLoaded(true);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [currentUserId]);
+
+  useEffect(() => {
+    if (!filtersLoaded || !currentUserId) return;
+    void AsyncStorage.setItem(
+      `${ROOM_FILTER_STORAGE_KEY}:${currentUserId}`,
+      JSON.stringify({
+        filter: availabilityFilter,
+        capacity: capacityFilter,
+      }),
+    ).catch((storageError: unknown) => {
+      console.error('Could not save room list filters:', storageError);
+    });
+  }, [availabilityFilter, capacityFilter, currentUserId, filtersLoaded]);
+
   const renderRoom = useCallback(
-    ({ item }: { item: Room }) => <RoomCard room={item} onPress={openRoom} />,
-    [openRoom],
+    ({ item }: { item: Room }) => (
+      <RoomCard
+        room={item}
+        onPress={openRoom}
+        isLiked={favoriteRoomSet.has(item.id)}
+        isMostLiked={
+          highestLikeCount > 0 && (item.likeCount ?? 0) === highestLikeCount
+        }
+        onToggleLike={toggleRoomLike}
+      />
+    ),
+    [favoriteRoomSet, highestLikeCount, openRoom, toggleRoomLike],
   );
 
   return (
@@ -243,7 +209,8 @@ const BrowseRoomsScreen: React.FC = () => {
             ['all', 'All rooms'],
             ['available', 'Available'],
             ['unavailable', 'Occupied'],
-          ] as [AvailabilityFilter, string][]).map(([value, label]) => (
+            ['liked', 'Đã thích'],
+          ] as [RoomFilter, string][]).map(([value, label]) => (
             <TouchableOpacity
               key={value}
               style={[
@@ -271,7 +238,10 @@ const BrowseRoomsScreen: React.FC = () => {
             onChangeText={setSearchQuery}
             placeholder="Search rooms..."
           />
-          <FilterButton onPress={openFilters} />
+          <FilterButton
+            onPress={openFilters}
+            active={availabilityFilter !== 'all' || capacityFilter > 0}
+          />
         </View>
       </View>
 
@@ -292,7 +262,7 @@ const BrowseRoomsScreen: React.FC = () => {
 
       <FlashList
         data={filteredRooms}
-        estimatedItemSize={160}
+        // estimatedItemSize={160}
         keyExtractor={(item) => item.id}
         numColumns={NUM_COLUMNS}
         contentContainerStyle={{
@@ -310,10 +280,16 @@ const BrowseRoomsScreen: React.FC = () => {
                 ? 'Loading rooms'
                 : error
                   ? 'Could not load rooms'
-                  : 'No rooms found'}
+                  : availabilityFilter === 'liked'
+                    ? 'Chưa có phòng yêu thích'
+                    : 'No rooms found'}
             </Text>
             {!loading && !error && (
-              <Text style={[styles.emptyText, { color: colors.mutedText }]}>Try changing your search or filters.</Text>
+              <Text style={[styles.emptyText, { color: colors.mutedText }]}>
+                {availabilityFilter === 'liked'
+                  ? 'Nhấn biểu tượng trái tim trên thẻ phòng để lưu phòng.'
+                  : 'Try changing your search or filters.'}
+              </Text>
             )}
           </View>
         }
@@ -338,13 +314,14 @@ const BrowseRoomsScreen: React.FC = () => {
           <View style={[styles.sheet, { backgroundColor: colors.surface }]}>
             <View style={styles.sheetHandle} />
             <Text style={[styles.sheetTitle, { color: colors.text }]}>Filter rooms</Text>
-            <Text style={[styles.sectionLabel, { color: colors.secondaryText }]}>Availability</Text>
+            <Text style={[styles.sectionLabel, { color: colors.secondaryText }]}>Show rooms</Text>
             <View style={styles.optionsRow}>
               {([
                 ['all', 'All rooms'],
                 ['available', 'Available'],
                 ['unavailable', 'Unavailable'],
-              ] as [AvailabilityFilter, string][]).map(([value, label]) => (
+                ['liked', 'Đã thích'],
+              ] as [RoomFilter, string][]).map(([value, label]) => (
                 <ChoiceChip
                   key={value}
                   label={label}
@@ -389,136 +366,12 @@ const BrowseRoomsScreen: React.FC = () => {
         </View>
       </Modal>
 
-      <Modal
-        visible={selectedRoom !== null}
-        transparent
-        animationType="slide"
-        onRequestClose={() => setSelectedRoom(null)}
-      >
-        <View style={styles.modalBackdrop}>
-          <Pressable style={StyleSheet.absoluteFill} onPress={() => setSelectedRoom(null)} />
-          {selectedRoom && (
-            <View style={[styles.sheet, { backgroundColor: colors.surface }]}>
-              <View style={styles.sheetHandle} />
-              <TouchableOpacity
-                style={styles.closeButton}
-                onPress={() => setSelectedRoom(null)}
-                accessibilityLabel="Close room details"
-              >
-                <Ionicons name="close" size={22} color="#4B5563" />
-              </TouchableOpacity>
-              <Image
-                source={{ uri: selectedRoom.imageUrl }}
-                style={styles.detailImage}
-                resizeMode="cover"
-              />
-              <Text style={[styles.sheetTitle, { color: colors.text }]}>{selectedRoom.name}</Text>
-              <Text style={[styles.detailText, { color: colors.mutedText }]}>
-                {selectedRoom.building} · {selectedRoom.capacity} seats
-              </Text>
-              <Text style={styles.sectionLabel}>Choose a day</Text>
-              <View style={styles.optionsRow}>
-                {dateOptions.map((option) => (
-                  <ChoiceChip
-                    key={option.key}
-                    label={option.label}
-                    selected={selectedDate === option.key}
-                    onPress={() => setSelectedDate(option.key)}
-                  />
-                ))}
-              </View>
-              <Text style={styles.sectionLabel}>Choose a time</Text>
-              <View style={styles.optionsColumn}>
-                {selectedRoomTimeSlots.map((slot) => {
-                  const slotFull = isSlotFull(
-                    currentSelectedRoom ?? selectedRoom,
-                    selectedDate,
-                    slot,
-                  );
-                  const slotEnded = isPastSlot(selectedDate, slot);
-                  const ownBooking = hasOwnBooking(selectedRoom, selectedDate, slot);
-                  const currentCount =
-                    availabilityReady && availabilitySlot === slot
-                      ? currentSelectedRoom?.bookingCount ?? 0
-                      : undefined;
-                  const capacity =
-                    currentSelectedRoom?.capacity ?? selectedRoom.capacity;
-                  const label = slotEnded
-                    ? `${slot} · Ended`
-                    : ownBooking
-                      ? `${slot} · Your booking`
-                      : slotFull
-                        ? `${slot} · Fully booked`
-                        : currentCount !== undefined
-                          ? `${slot} · ${Math.max(0, capacity - currentCount)} seats available`
-                          : `${slot} · Available`;
-                  return (
-                    <ChoiceChip
-                      key={slot}
-                      label={label}
-                      selected={selectedSlot === slot}
-                      disabled={slotFull || slotEnded || ownBooking}
-                      onPress={() => selectSlot(slot)}
-                    />
-                  );
-                })}
-                {selectedRoomTimeSlots.length === 0 && (
-                  <Text style={styles.loadingText}>No time slots configured.</Text>
-                )}
-              </View>
-              {availabilityLoading && (
-                <View style={styles.slotLoading}>
-                  <ActivityIndicator size="small" color="#2563EB" />
-                  <Text style={styles.loadingText}>Checking capacity...</Text>
-                </View>
-              )}
-              <TouchableOpacity
-                style={[
-                  styles.primaryButton,
-                  styles.bookButton,
-                  (!availabilityReady ||
-                    isSlotFull(
-                      currentSelectedRoom ?? selectedRoom,
-                      selectedDate,
-                      selectedSlot,
-                    ) ||
-                    isPastSlot(selectedDate, selectedSlot) ||
-                    hasOwnBooking(selectedRoom, selectedDate, selectedSlot)) &&
-                    styles.disabledButton,
-                ]}
-                disabled={
-                  bookingSubmitting ||
-                  !availabilityReady ||
-                  isSlotFull(
-                    currentSelectedRoom ?? selectedRoom,
-                    selectedDate,
-                    selectedSlot,
-                  ) ||
-                  isPastSlot(selectedDate, selectedSlot) ||
-                  hasOwnBooking(selectedRoom, selectedDate, selectedSlot)
-                }
-                onPress={handleBooking}
-              >
-                <Text style={styles.primaryButtonText}>
-                  {bookingSubmitting
-                    ? 'Booking...'
-                    : !selectedSlot
-                      ? 'No time slots configured'
-                      : isSlotFull(
-                          currentSelectedRoom ?? selectedRoom,
-                          selectedDate,
-                          selectedSlot,
-                        )
-                        ? `Fully booked (${currentSelectedRoom?.bookingCount ?? 0}/${currentSelectedRoom?.capacity ?? selectedRoom.capacity})`
-                        : isPastSlot(selectedDate, selectedSlot)
-                          ? 'Khung giờ đã kết thúc'
-                          : 'Đặt phòng'}
-                </Text>
-              </TouchableOpacity>
-            </View>
-          )}
-        </View>
-      </Modal>
+      {selectedRoom && (
+        <RoomDetailScreen
+          room={rooms.find((room) => room.id === selectedRoom.id) ?? selectedRoom}
+          onClose={() => setSelectedRoom(null)}
+        />
+      )}
     </SafeAreaView>
   );
 };
@@ -616,7 +469,6 @@ const styles = StyleSheet.create({
   emptyText: { marginTop: 5, fontSize: 13, color: '#9CA3AF', textAlign: 'center' },
   loadingRow: { flexDirection: 'row', alignItems: 'center', gap: 9, paddingHorizontal: 18, paddingBottom: 10 },
   loadingText: { color: '#6B7280', fontSize: 13 },
-  slotLoading: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 14 },
   errorBox: { marginHorizontal: 16, marginBottom: 10, padding: 12, borderRadius: 10, backgroundColor: '#FEF2F2' },
   errorText: { color: '#B91C1C', fontSize: 13 },
   retryText: { color: '#2563EB', fontWeight: '700', marginTop: 8 },
@@ -640,7 +492,6 @@ const styles = StyleSheet.create({
   sheetTitle: { fontSize: 21, fontWeight: '700', color: '#111827', marginBottom: 8 },
   sectionLabel: { fontSize: 14, fontWeight: '700', color: '#374151', marginTop: 18, marginBottom: 10 },
   optionsRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  optionsColumn: { gap: 8, alignItems: 'flex-start' },
   chip: {
     borderWidth: 1,
     borderColor: '#E5E7EB',
@@ -666,22 +517,6 @@ const styles = StyleSheet.create({
     backgroundColor: '#2563EB',
   },
   primaryButtonText: { color: '#FFFFFF', fontWeight: '700', fontSize: 15 },
-  detailImage: { width: '100%', height: 170, borderRadius: 14, marginBottom: 16 },
-  detailText: { color: '#6B7280', fontSize: 14 },
-  closeButton: {
-    position: 'absolute',
-    top: 16,
-    right: 16,
-    zIndex: 1,
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: '#FFFFFFE8',
-  },
-  bookButton: { flex: 0, marginTop: 22 },
-  disabledButton: { backgroundColor: '#9CA3AF' },
 });
 
 export default BrowseRoomsScreen;
